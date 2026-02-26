@@ -1,0 +1,353 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>TRSR 2026 Fundraiser</title>
+
+  <!-- D3 + TopoJSON -->
+  <script src="https://cdn.jsdelivr.net/npm/d3@7"></script>
+  <script src="https://cdn.jsdelivr.net/npm/topojson-client@3"></script>
+
+  <style>
+    :root { --bg:#0b0d10; --card:#12161c; --ink:#e9eef5; --muted:#a7b0bd; --line:#2a3442; }
+    body { margin:0; font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; background: var(--bg); color: var(--ink); }
+    .wrap { max-width: 1100px; margin: 0 auto; padding: 18px 14px 28px; }
+    .top {
+      display:flex; flex-wrap:wrap; gap:12px; align-items:center; justify-content:space-between;
+      background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px 14px;
+    }
+    .title { font-weight: 800; letter-spacing: .2px; font-size: 18px; }
+    .stats { display:flex; flex-wrap:wrap; gap:10px; align-items:center; }
+    .pill { padding: 8px 10px; border-radius: 999px; border:1px solid var(--line); color: var(--ink); background:#0f1319; font-size: 13px; }
+    .pill span { color: var(--muted); margin-right: 6px; }
+    .note { color: var(--muted); font-size: 13px; margin-top: 10px; line-height: 1.35; }
+    #mapCard { margin-top: 12px; background: var(--card); border: 1px solid var(--line); border-radius: 14px; overflow:hidden; }
+    #map { width: 100%; height: auto; display:block; }
+    .footer {
+      display:flex; flex-wrap:wrap; gap:10px; align-items:center; justify-content:space-between;
+      padding: 12px 14px; border-top:1px solid var(--line); background:#10141a;
+    }
+    .btn {
+      cursor:pointer; user-select:none;
+      border:1px solid var(--line); background:#0f1319; color: var(--ink);
+      padding: 9px 11px; border-radius: 10px; font-size: 13px; font-weight: 650;
+    }
+    .btn:hover { filter: brightness(1.06); }
+    .adminTag { color: #ffd479; font-weight: 800; }
+    .legend { color: var(--muted); font-size: 13px; }
+    .tooltip {
+      position: fixed; pointer-events:none; z-index: 50;
+      background: rgba(15,19,25,.96); border:1px solid var(--line); color: var(--ink);
+      padding: 8px 9px; border-radius: 10px; font-size: 13px;
+      transform: translate(10px, 10px);
+      max-width: 280px;
+    }
+    .county-label { font-size: 9px; fill: rgba(233,238,245,.72); paint-order: stroke; stroke: rgba(11,13,16,.65); stroke-width: 2px; }
+    .slot { cursor:pointer; }
+    .slot text { font-size: 9px; font-weight: 800; fill: rgba(0,0,0,.78); pointer-events:none; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="top">
+      <div>
+        <div class="title">TRSR 2026 Fundraiser</div>
+        <div class="note">
+          Tap a $5 circle to pay via Venmo. If a spot is green, it’s already claimed.<br>
+          <span id="adminLine"></span>
+        </div>
+      </div>
+      <div class="stats">
+        <div class="pill"><span>Goal</span>$500</div>
+        <div class="pill"><span>Raised</span>$<b id="raised">0</b></div>
+        <div class="pill"><span>Remaining</span>$<b id="remaining">500</b></div>
+        <div class="pill"><span>Spots Left</span><b id="spotsLeft">100</b>/100</div>
+      </div>
+    </div>
+
+    <div id="mapCard">
+      <svg id="map" viewBox="0 0 975 610" aria-label="Kentucky county fundraiser map"></svg>
+      <div class="footer">
+        <div class="legend">
+          Gray = TRSR counties • Clickable circles only appear in TRSR counties • Green circle = claimed
+        </div>
+        <div style="display:flex; gap:10px; align-items:center;">
+          <button class="btn" id="refreshBtn" title="Reload claimed status from claimed.json">Refresh status</button>
+          <button class="btn" id="downloadBtn" style="display:none;">Download claimed.json (admin)</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="tooltip" id="tip" style="display:none;"></div>
+
+<script>
+(async function () {
+  const ADMIN = new URLSearchParams(location.search).get("admin") === "1";
+
+  const venmoBase = "https://venmo.com/Davina-Havener";
+  const amount = 5;
+
+  // County allocations + global slot ranges
+  const allocations = [
+    { county: "Daviess",   count: 15, start: 1 },
+    { county: "Warren",    count: 15, start: 16 },
+    { county: "Henderson", count: 10, start: 31 },
+    { county: "Barren",    count: 10, start: 41 },
+
+    { county: "Union",     count: 4,  start: 51 },
+    { county: "Webster",   count: 4,  start: 55 },
+    { county: "McLean",    count: 4,  start: 59 },
+    { county: "Hancock",   count: 4,  start: 63 },
+    { county: "Ohio",      count: 4,  start: 67 },
+    { county: "Butler",    count: 4,  start: 71 },
+    { county: "Logan",     count: 4,  start: 75 },
+    { county: "Simpson",   count: 4,  start: 79 },
+    { county: "Allen",     count: 4,  start: 83 },
+    { county: "Hart",      count: 4,  start: 87 },
+    { county: "Monroe",    count: 4,  start: 91 },
+
+    { county: "Edmonson",  count: 3,  start: 95 },
+    { county: "Metcalfe",  count: 3,  start: 98 },
+  ];
+
+  const trsrCounties = new Set(allocations.map(d => d.county));
+
+  // UI bits
+  const adminLine = document.getElementById("adminLine");
+  const downloadBtn = document.getElementById("downloadBtn");
+  const refreshBtn = document.getElementById("refreshBtn");
+
+  if (ADMIN) {
+    adminLine.innerHTML = `<span class="adminTag">Admin mode:</span> click a circle to toggle claimed/unclaimed, then download claimed.json and upload it back.`;
+    downloadBtn.style.display = "inline-block";
+  }
+
+  // Tooltip
+  const tip = document.getElementById("tip");
+  function showTip(html, x, y) {
+    tip.style.display = "block";
+    tip.innerHTML = html;
+    tip.style.left = (x) + "px";
+    tip.style.top  = (y) + "px";
+  }
+  function hideTip() { tip.style.display = "none"; }
+
+  // Load map data (TopoJSON) + county names (us-atlas)
+  const topoUrl = "https://cdn.jsdelivr.net/npm/us-atlas@3/counties-albers-10m.json";
+  const namesUrl = "https://cdn.jsdelivr.net/npm/us-atlas@3/county-names.tsv";
+
+  const [us, namesText] = await Promise.all([
+    d3.json(topoUrl),
+    d3.text(namesUrl)
+  ]);
+
+  const names = d3.tsvParse(namesText);
+  const nameById = new Map(names.map(d => [d.id, { name: d.name, state: d.state }]));
+
+  // Kentucky state FIPS = 21
+  const kyCounties = topojson.feature(us, us.objects.counties).features
+    .filter(f => String(f.id).padStart(5,"0").startsWith("21"))
+    .map(f => {
+      const id = String(f.id).padStart(5,"0");
+      const meta = nameById.get(id);
+      return { ...f, id, countyName: meta?.name || id, stateName: meta?.state || "" };
+    });
+
+  const path = d3.geoPath();
+  const svg = d3.select("#map");
+  svg.selectAll("*").remove();
+
+  // Background
+  svg.append("rect").attr("x",0).attr("y",0).attr("width",975).attr("height",610).attr("fill","#0f1319");
+
+  // Counties
+  const countyG = svg.append("g");
+  countyG.selectAll("path")
+    .data(kyCounties)
+    .join("path")
+    .attr("d", path)
+    .attr("fill", d => trsrCounties.has(d.countyName) ? "#7a7f86" : "#151a22")
+    .attr("stroke", "#2a3442")
+    .attr("stroke-width", 0.6);
+
+  // Labels
+  const labelG = svg.append("g");
+  labelG.selectAll("text")
+    .data(kyCounties)
+    .join("text")
+    .attr("class","county-label")
+    .attr("text-anchor","middle")
+    .attr("x", d => path.centroid(d)[0])
+    .attr("y", d => path.centroid(d)[1])
+    .text(d => d.countyName);
+
+  // Claimed status persistence (simple shared-file approach)
+  let claimed = {};
+  async function loadClaimed() {
+    try {
+      const res = await fetch("./claimed.json", { cache: "no-store" });
+      if (!res.ok) throw new Error("no claimed.json");
+      const data = await res.json();
+      claimed = data?.claimed || {};
+    } catch {
+      claimed = {};
+    }
+    updateStats();
+    updateSlots();
+  }
+
+  // Slot generation (centroid-biased within county bounds; practical + readable)
+  function mulberry32(a) {
+    return function() {
+      let t = a += 0x6D2B79F5;
+      t = Math.imul(t ^ t >>> 15, t | 1);
+      t ^= t + Math.imul(t ^ t >>> 7, t | 61);
+      return ((t ^ t >>> 14) >>> 0) / 4294967296;
+    }
+  }
+
+  const slots = [];
+  const countyByName = new Map(kyCounties.map(d => [d.countyName, d]));
+
+  function generateSlots() {
+    slots.length = 0;
+
+    for (const a of allocations) {
+      const feature = countyByName.get(a.county);
+      if (!feature) continue;
+
+      const [cx, cy] = path.centroid(feature);
+      const bbox = path.bounds(feature);
+      const x0 = bbox[0][0], y0 = bbox[0][1], x1 = bbox[1][0], y1 = bbox[1][1];
+
+      const rand = mulberry32(a.county.split("").reduce((s,ch)=>s+ch.charCodeAt(0), 0) + 1337);
+
+      let placed = 0;
+      let attempts = 0;
+
+      const r = Math.max(7, Math.min(12, Math.sqrt((x1-x0)*(y1-y0))/25));
+
+      while (placed < a.count && attempts < 2500) {
+        attempts++;
+
+        const t1 = rand(), t2 = rand();
+        const px = cx + (t1 - 0.5) * (x1 - x0) * 0.55;
+        const py = cy + (t2 - 0.5) * (y1 - y0) * 0.55;
+
+        const tooClose = slots.some(s => (s.county === a.county) && ((s.x - px)**2 + (s.y - py)**2) < (r*2.2)**2);
+        if (tooClose) continue;
+
+        const n = a.start + placed;
+        slots.push({ n, county: a.county, x: px, y: py, r });
+        placed++;
+      }
+
+      while (placed < a.count) {
+        const n = a.start + placed;
+        slots.push({ n, county: a.county, x: cx + placed* (r*1.1), y: cy, r });
+        placed++;
+      }
+    }
+  }
+
+  const slotG = svg.append("g");
+
+  function venmoUrl(slotNum, countyName) {
+    const note = `TRSR 2026 Fundraiser – Slot ${slotNum} – ${countyName} County`;
+    const qs = new URLSearchParams({
+      txn: "pay",
+      amount: String(amount),
+      note
+    });
+    return `${venmoBase}?${qs.toString()}`;
+  }
+
+  function isClaimed(n) {
+    return Boolean(claimed[String(n)]);
+  }
+
+  function updateStats() {
+    const claimedCount = Object.keys(claimed).length;
+    const raised = claimedCount * amount;
+    const remaining = (100 - claimedCount) * amount;
+
+    document.getElementById("raised").textContent = raised;
+    document.getElementById("remaining").textContent = remaining;
+    document.getElementById("spotsLeft").textContent = (100 - claimedCount);
+  }
+
+  function updateSlots() {
+    const sel = slotG.selectAll("g.slot")
+      .data(slots, d => d.n);
+
+    const enter = sel.enter().append("g")
+      .attr("class","slot")
+      .on("mousemove", (event, d) => {
+        const status = isClaimed(d.n) ? `<b>Claimed</b>` : `<b>Available</b>`;
+        const who = claimed[String(d.n)]?.by ? `<div style="color:#a7b0bd;margin-top:4px;">By: ${claimed[String(d.n)].by}</div>` : "";
+        showTip(`<div style="font-weight:800;">$5 Slot ${d.n}</div><div>${d.county} County</div><div style="margin-top:4px;">${status}</div>${who}`, event.clientX, event.clientY);
+      })
+      .on("mouseleave", hideTip)
+      .on("click", (event, d) => {
+        event.preventDefault();
+        event.stopPropagation();
+
+        if (ADMIN) {
+          const key = String(d.n);
+          if (claimed[key]) {
+            delete claimed[key];
+          } else {
+            const by = prompt(`Who paid for Slot ${d.n}? (name for your records)`, "") || "";
+            claimed[key] = { by: by.trim(), ts: new Date().toISOString(), county: d.county };
+          }
+          updateStats();
+          updateSlots();
+          return;
+        }
+
+        window.open(venmoUrl(d.n, d.county), "_blank", "noopener,noreferrer");
+      });
+
+    enter.append("circle");
+    enter.append("text").attr("text-anchor","middle").attr("dy",".35em");
+
+    sel.merge(enter)
+      .attr("transform", d => `translate(${d.x},${d.y})`);
+
+    sel.merge(enter).select("circle")
+      .attr("r", d => d.r)
+      .attr("fill", d => isClaimed(d.n) ? "#35c46a" : "#f3f4f6")
+      .attr("stroke", "#0b0d10")
+      .attr("stroke-width", 1.2)
+      .attr("opacity", 0.95);
+
+    sel.merge(enter).select("text")
+      .text(d => "$5")
+      .attr("y", 0);
+
+    sel.exit().remove();
+  }
+
+  generateSlots();
+
+  downloadBtn.addEventListener("click", () => {
+    const payload = JSON.stringify({ claimed }, null, 2);
+    const blob = new Blob([payload], { type: "application/json" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "claimed.json";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(a.href);
+  });
+
+  refreshBtn.addEventListener("click", loadClaimed);
+
+  await loadClaimed();
+})();
+</script>
+</body>
+</html>
